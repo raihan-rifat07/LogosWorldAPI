@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>LogosWorld API — Famous Logos, PNG &amp; SVG</title>
+<meta name="description" content="Unofficial reference API for logos-world.net: browse famous brand logos, download PNG and SVG. Informational use only — all logos are trademarks of their respective owners.">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topnav">
+  <a class="brand" href="#/">Logos<span style="color:var(--accent)">World</span> <span class="api-tag">API</span></a>
+  <nav class="nav-links">
+    <a href="#/" data-nav="home">Home</a>
+    <a href="#/gallery" data-nav="gallery">Gallery</a>
+    <a href="#/gallery" data-nav="categories" id="nav-categories">Categories</a>
+  </nav>
+  <form class="nav-search" id="nav-search-form" role="search">
+    <input id="nav-search" type="search" placeholder="Search logos…" aria-label="Search logos" autocomplete="off">
+  </form>
+</header>
+
+<main id="app">
+  <section id="view-home">
+    <div class="home-slideshow" id="hero">
+      <div class="home-slideshow__backdrop" id="hero-backdrop"></div>
+      <div class="home-slideshow__scrim"></div>
+      <div class="home-slideshow__layout">
+        <div>
+          <h1 class="home-slideshow__title"><span>Logos</span><span>World</span></h1>
+          <p class="home-slideshow__sub">Famous logos, popular brands and their meanings.
+            Browse the catalogue, preview PNG &amp; SVG files and download — for reference only.</p>
+          <div class="home-slideshow__cta">
+            <a class="btn btn-primary" href="#/gallery">Browse gallery</a>
+            <a class="btn" href="https://logos-world.net/" target="_blank" rel="noopener">Source: logos-world.net ↗</a>
+          </div>
+        </div>
+        <div class="home-slide-frame" id="hero-frame" title="Open this logo">
+          <div class="slide-tile"><img id="hero-img" alt="" referrerpolicy="no-referrer"></div>
+          <div class="slide-name" id="hero-name"></div>
+          <div class="home-slideshow__controls">
+            <button id="hero-prev" aria-label="Previous">‹</button>
+            <button id="hero-play" aria-label="Play or pause">❚❚</button>
+            <button id="hero-next" aria-label="Next">›</button>
+          </div>
+        </div>
+      </div>
+      <div class="home-slideshow__rail-wrap">
+        <button class="rail-arrow" id="rail-prev" aria-label="Scroll filmstrip left">‹</button>
+        <div class="home-slideshow__rail" id="hero-rail"></div>
+        <button class="rail-arrow" id="rail-next" aria-label="Scroll filmstrip right">›</button>
+      </div>
+    </div>
+
+    <div class="strip">
+      <h2>Categories</h2>
+      <p class="sub">Pick a category to open its gallery.</p>
+      <div class="chip-row" id="category-chips"><span class="sub">Loading categories…</span></div>
+    </div>
+
+    <div class="strip">
+      <h2>New logos</h2>
+      <p class="sub">Freshly added on logos-world.net.</p>
+      <div id="new-strip"><span class="sub">Loading…</span></div>
+    </div>
+  </section>
+
+  <section id="view-gallery" hidden>
+    <div class="hero-panel">
+      <div class="eyebrow" id="gallery-eyebrow">Gallery</div>
+      <h1 id="gallery-title">All logos</h1>
+      <p>Browse famous brand logos. Click any card for PNG / SVG sizes and download.
+        All marks belong to their owners — reference use only.</p>
+    </div>
+    <div class="gallery-toolbar">
+      <select id="filter-category" aria-label="Category"></select>
+      <select id="filter-sort" aria-label="Sort">
+        <option value="az">A–Z</option>
+        <option value="za">Z–A</option>
+        <option value="newest">Newest first</option>
+      </select>
+      <button class="btn" id="filter-reset">Reset</button>
+    </div>
+    <div class="letter-row" id="letter-row" aria-label="Filter by first letter"></div>
+    <div class="section-head"><h2 id="gallery-heading">Logos</h2><span class="count" id="gallery-count"></span></div>
+    <div id="masonry"></div>
+    <div class="load-sentinel" id="load-sentinel">Loading more…</div>
+    <div class="empty-state" id="gallery-empty" hidden>No logos found — try another search or category.</div>
+    <div class="error-state" id="gallery-error" hidden></div>
+  </section>
+</main>
+
+<div class="detail-overlay" id="detail-overlay" hidden tabindex="-1">
+  <button class="detail-nav prev" id="detail-prev" aria-label="Previous logo">‹</button>
+  <button class="detail-nav next" id="detail-next" aria-label="Next logo">›</button>
+  <div class="detail-panel" id="detail-panel">
+    <button class="detail-close" id="detail-close" aria-label="Close">✕</button>
+    <div class="detail-layout">
+      <div class="detail-preview"><img id="detail-img" alt="" referrerpolicy="no-referrer"></div>
+      <div class="detail-meta" id="detail-meta"></div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  Unofficial reference API for <a href="https://logos-world.net/" target="_blank" rel="noopener">logos-world.net</a>.
+  All logos are trademarks of their respective owners. Logos-World.net is neither endorsed by nor
+  affiliated with any rights holder and cannot grant any rights to use protected materials.
+  Logos are published for informational/reference purposes only; use is at your own risk and
+  commercial use needs the rights holder's permission.
+  UI pattern inspired by <a href="https://github.com/violetaini/MoeGallery" target="_blank" rel="noopener">MoeGallery</a> (MIT, Copyright © 2026 violetaini) — reimplemented fresh, no original code used.
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

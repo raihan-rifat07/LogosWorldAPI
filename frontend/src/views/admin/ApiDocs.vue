@@ -1,0 +1,372 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { ArrowDown, Document, Key, Link, Lock, Refresh, Search } from '@element-plus/icons-vue'
+import { galleryApi } from '../../api/gallery'
+
+const tagLabels = {
+  auth: 'Authentication',
+  install: 'First-time install',
+  images: 'Images',
+  'upload-tasks': 'Upload tasks',
+  imports: 'Bulk import',
+  works: 'Work',
+  characters: 'Character',
+  tags: 'Tag compatibility',
+  search: 'Search',
+  stats: 'Statistics',
+  settings: 'Settings',
+  system: 'System',
+  updates: 'Updates',
+  shares: 'Shares',
+  storage: 'File access',
+  health: 'Health check'
+}
+
+const methodOrder = {
+  get: 1,
+  post: 2,
+  put: 3,
+  patch: 4,
+  delete: 5
+}
+
+const schema = ref(null)
+const loading = ref(false)
+const errorMessage = ref('')
+const selectedTag = ref('all')
+const keyword = ref('')
+
+const tagDocs = computed(() => schema.value?.tags || [])
+
+const operations = computed(() => {
+  const paths = schema.value?.paths || {}
+  return Object.entries(paths).flatMap(([path, pathItem]) => {
+    return Object.entries(pathItem)
+      .filter(([method]) => ['get', 'post', 'put', 'patch', 'delete'].includes(method))
+      .map(([method, operation]) => ({
+        method,
+        path,
+        id: `${method.toUpperCase()} ${path}`,
+        tags: operation.tags?.length ? operation.tags : ['default'],
+        summary: operation.summary || 'Unnamed endpoint',
+        description: operation.description || '',
+        parameters: operation.parameters || [],
+        requestBody: operation.requestBody,
+        responses: operation.responses || {},
+        protected: Array.isArray(operation.security) && operation.security.length > 0
+      }))
+  }).sort((left, right) => {
+    const tagDiff = tagIndex(left.tags[0]) - tagIndex(right.tags[0])
+    if (tagDiff) return tagDiff
+    if (left.path !== right.path) return left.path.localeCompare(right.path)
+    return (methodOrder[left.method] || 99) - (methodOrder[right.method] || 99)
+  })
+})
+
+const tagStats = computed(() => {
+  const stats = new Map()
+  operations.value.forEach((operation) => {
+    operation.tags.forEach((tag) => {
+      stats.set(tag, (stats.get(tag) || 0) + 1)
+    })
+  })
+  return stats
+})
+
+const visibleTagDocs = computed(() => tagDocs.value.filter((tag) => (tagStats.value.get(tag.name) || 0) > 0))
+
+const filteredOperations = computed(() => {
+  const query = keyword.value.trim().toLowerCase()
+  return operations.value.filter((operation) => {
+    const matchesTag = selectedTag.value === 'all' || operation.tags.includes(selectedTag.value)
+    if (!matchesTag) return false
+    if (!query) return true
+    return [
+      operation.path,
+      operation.method,
+      operation.summary,
+      operation.description,
+      tagName(operation.tags[0])
+    ].some((value) => String(value || '').toLowerCase().includes(query))
+  })
+})
+
+const protectedCount = computed(() => operations.value.filter((operation) => operation.protected).length)
+
+function tagIndex(tag) {
+  const index = tagDocs.value.findIndex((item) => item.name === tag)
+  return index === -1 ? 999 : index
+}
+
+function tagName(tag) {
+  return tagLabels[tag] || tag || 'Other'
+}
+
+function tagDescription(tag) {
+  return tagDocs.value.find((item) => item.name === tag)?.description || ''
+}
+
+function requestContentTypes(operation) {
+  return Object.keys(operation.requestBody?.content || {})
+}
+
+function responseEntries(operation) {
+  return Object.entries(operation.responses || {}).map(([code, response]) => ({
+    code,
+    description: responseDescription(response.description)
+  }))
+}
+
+function responseDescription(description) {
+  const translations = {
+    'Successful Response': 'Success',
+    'Validation Error': 'Validation failed'
+  }
+  return translations[description] || description || 'No description'
+}
+
+function parameterType(parameter) {
+  const schemaNode = parameter.schema || {}
+  if (schemaNode.type) return schemaNode.type
+  if (schemaNode.anyOf) return schemaNode.anyOf.map((item) => item.type || item.$ref || 'object').join(' / ')
+  if (schemaNode.$ref) return schemaNode.$ref.split('/').pop()
+  return 'object'
+}
+
+function sampleBody(operation) {
+  const contents = operation.requestBody?.content || {}
+  const jsonContent = contents['application/json']
+  const multipartContent = contents['multipart/form-data']
+  const firstExample = jsonContent?.examples && Object.values(jsonContent.examples)[0]?.value
+  if (firstExample) return JSON.stringify(firstExample, null, 2)
+  if (jsonContent) return '{\n  "key": "value"\n}'
+  if (multipartContent) return '-F "file=@example.webp"'
+  return ''
+}
+
+function curlExample(operation) {
+  const method = operation.method.toUpperCase()
+  const lines = [`curl -X ${method} "$BASE_URL${operation.path}"`]
+  if (operation.protected) {
+    lines.push('  -H "Authorization: Bearer $AGMS_API_KEY"')
+  }
+  const contentTypes = requestContentTypes(operation)
+  if (contentTypes.includes('application/json')) {
+    lines.push('  -H "Content-Type: application/json"')
+    lines.push(`  -d '${sampleBody(operation).replace(/\n/g, '\\n')}'`)
+  } else if (contentTypes.includes('multipart/form-data')) {
+    lines.push('  -F "file=@example.webp"')
+  }
+  return lines.join(' \\\n')
+}
+
+function openRawDocs() {
+  window.open('/api-docs', '_blank', 'noopener,noreferrer')
+}
+
+async function copyCurl(operation) {
+  try {
+    await navigator.clipboard.writeText(curlExample(operation))
+    ElMessage.success('curl example copied')
+  } catch {
+    ElMessage.error('Copy failed, please copy manually')
+  }
+}
+
+async function loadDocs() {
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    schema.value = await galleryApi.apiDocs()
+    if (selectedTag.value !== 'all' && !tagStats.value.has(selectedTag.value)) {
+      selectedTag.value = 'all'
+    }
+  } catch (error) {
+    errorMessage.value = error?.response?.data?.detail || error?.message || 'Could not load the API documentation'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadDocs)
+</script>
+
+<template>
+  <div class="admin-card api-docs-page" v-loading="loading">
+    <section class="api-docs-hero">
+      <div>
+        <h2>API docs</h2>
+        <p class="muted">Find endpoints, inspect parameters, or copy call examples.</p>
+      </div>
+      <div class="api-docs-hero__actions">
+        <el-button :icon="Refresh" :loading="loading" @click="loadDocs">Refresh</el-button>
+        <el-button type="primary" :icon="Link" @click="openRawDocs">Open interactive docs</el-button>
+      </div>
+    </section>
+
+    <el-alert
+      v-if="errorMessage"
+      class="api-docs-alert"
+      type="error"
+      :closable="false"
+      :title="errorMessage"
+      show-icon
+    />
+
+    <template v-if="schema">
+      <div class="api-docs-summary">
+        <div class="api-docs-summary__item">
+          <el-icon><Document /></el-icon>
+          <span>Endpoints</span>
+          <strong>{{ operations.length }}</strong>
+        </div>
+        <div class="api-docs-summary__item">
+          <el-icon><Search /></el-icon>
+          <span>Endpoint groups</span>
+          <strong>{{ visibleTagDocs.length }}</strong>
+        </div>
+        <div class="api-docs-summary__item">
+          <el-icon><Lock /></el-icon>
+          <span>Requires auth</span>
+          <strong>{{ protectedCount }}</strong>
+        </div>
+        <div class="api-docs-summary__item">
+          <el-icon><Key /></el-icon>
+          <span>Version</span>
+          <strong>{{ schema.info?.version || '-' }}</strong>
+        </div>
+      </div>
+
+      <section class="api-auth-panel">
+        <el-icon aria-hidden="true"><Lock /></el-icon>
+        <div>
+          <strong>Authentication</strong>
+          <p class="muted">
+            The admin panel in the browser uses the admin cookie; ops scripts use <code>Authorization: Bearer $AGMS_API_KEY</code>.
+            Cookie sessions must also submit a matching <code>X-CSRF-Token</code> for write requests.
+          </p>
+        </div>
+      </section>
+
+      <div class="api-docs-toolbar">
+        <el-input
+          v-model="keyword"
+          clearable
+          :prefix-icon="Search"
+          placeholder="Search endpoint paths, summaries or descriptions"
+          aria-label="Search endpoints"
+        />
+      </div>
+
+      <nav class="api-docs-tags" aria-label="Endpoint groups">
+          <button
+            type="button"
+            class="api-docs-tag"
+            :class="{ 'is-active': selectedTag === 'all' }"
+            :aria-pressed="selectedTag === 'all'"
+            @click="selectedTag = 'all'"
+          >
+            <span>All endpoints</span>
+            <strong>{{ operations.length }}</strong>
+          </button>
+          <button
+            v-for="tag in visibleTagDocs"
+            :key="tag.name"
+            type="button"
+            class="api-docs-tag"
+            :class="{ 'is-active': selectedTag === tag.name }"
+            :aria-pressed="selectedTag === tag.name"
+            @click="selectedTag = tag.name"
+          >
+            <span>{{ tagName(tag.name) }}</span>
+            <strong>{{ tagStats.get(tag.name) || 0 }}</strong>
+          </button>
+      </nav>
+
+      <section class="api-docs-main" aria-label="Endpoint list">
+          <header class="api-docs-section-head">
+            <div>
+              <strong>{{ selectedTag === 'all' ? 'All endpoints' : tagName(selectedTag) }}</strong>
+              <p class="muted">{{ selectedTag === 'all' ? 'Grouped by feature, filterable by keyword.' : tagDescription(selectedTag) }}</p>
+            </div>
+            <span class="api-docs-count">{{ filteredOperations.length }} endpoints</span>
+          </header>
+
+          <el-empty v-if="!filteredOperations.length" description="No matching endpoints" />
+
+          <details
+            v-for="operation in filteredOperations"
+            :key="operation.id"
+            class="api-operation-card"
+          >
+            <summary class="api-operation-card__head">
+              <div class="api-endpoint-line">
+                <span class="api-method" :class="`api-method--${operation.method}`">{{ operation.method.toUpperCase() }}</span>
+                <code>{{ operation.path }}</code>
+              </div>
+              <span class="api-operation-title">{{ operation.summary }}</span>
+              <span class="api-operation-access" :class="{ 'is-protected': operation.protected }">
+                <el-icon v-if="operation.protected" aria-hidden="true"><Lock /></el-icon>
+                {{ operation.protected ? 'Requires auth' : 'No login needed' }}
+              </span>
+              <el-icon class="api-operation-chevron" aria-hidden="true"><ArrowDown /></el-icon>
+            </summary>
+
+            <div class="api-operation-card__body">
+              <p v-if="operation.description" class="muted">{{ operation.description }}</p>
+
+              <div class="api-meta-row">
+                <span>Groups: {{ operation.tags.map(tagName).join(', ') }}</span>
+                <span v-if="requestContentTypes(operation).length">
+                  Request body: {{ requestContentTypes(operation).join(', ') }}
+                </span>
+              </div>
+
+              <div v-if="operation.parameters.length" class="api-table-wrap">
+                <table class="api-param-table">
+                  <thead>
+                    <tr>
+                      <th>Parameter</th>
+                      <th>Location</th>
+                      <th>Type</th>
+                      <th>Required</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="parameter in operation.parameters" :key="`${operation.id}-${parameter.in}-${parameter.name}`">
+                      <td><code>{{ parameter.name }}</code></td>
+                      <td>{{ parameter.in }}</td>
+                      <td>{{ parameterType(parameter) }}</td>
+                      <td>{{ parameter.required ? 'Yes' : 'No' }}</td>
+                      <td>{{ parameter.description || '-' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="api-response-list">
+                <span
+                  v-for="response in responseEntries(operation)"
+                  :key="`${operation.id}-${response.code}`"
+                  class="api-response-chip"
+                >
+                  <strong>{{ response.code }}</strong>
+                  {{ response.description }}
+                </span>
+              </div>
+
+              <div class="api-curl-box">
+                <div class="api-curl-box__head">
+                  <span>curl example</span>
+                  <el-button size="small" text @click="copyCurl(operation)">Copy</el-button>
+                </div>
+                <pre><code>{{ curlExample(operation) }}</code></pre>
+              </div>
+            </div>
+          </details>
+      </section>
+    </template>
+  </div>
+</template>
