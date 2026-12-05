@@ -5,6 +5,8 @@ Local only. No push/deploy in this phase. See README.md for the trademark note.
 
 from __future__ import annotations
 
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import admin as admin_mod
-from . import moe
+from . import gallery_shim
 from .cache import DAY, Cache
 from .catalog import TRADEMARK_NOTE, Catalog
 from .upstream import UpstreamClient, UpstreamNotFound, UpstreamUnavailable
@@ -20,7 +22,19 @@ from .upstream import UpstreamClient, UpstreamNotFound, UpstreamUnavailable
 VERSION = "1.0.0"
 STARTED = time.time()
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+# Vercel's function filesystem is read-only outside /tmp (and data/ is
+# gitignored, so it isn't even present there). Let the cache dir be
+# overridden, and fall back to /tmp when the default isn't writable —
+# otherwise the import itself crashes (sqlite3 can't open the DB file).
+DATA_DIR = Path(os.environ.get("LOGOSWORLD_DATA_DIR", BASE_DIR / "data"))
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _probe = DATA_DIR / ".write-test"
+    _probe.touch()
+    _probe.unlink()
+except OSError:
+    DATA_DIR = Path(tempfile.gettempdir()) / "logosworld-data"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 _cache = Cache(DATA_DIR / "cache.sqlite3")
 _upstream = UpstreamClient()
@@ -106,7 +120,7 @@ def search(q: str = "", category: str | None = None, page: int = 1,
     base = catalog.search(q, category=category, page=page, per_page=per_page)
     # MoeGallery Search view shape (images/works/characters/tags) alongside
     # the original keys, so old clients keep working.
-    return moe.search_moe(catalog, q, base=base)
+    return gallery_shim.search_moe(catalog, q, base=base)
 
 
 @app.get("/api/brand/{slug}")
@@ -127,14 +141,14 @@ def download(slug: str, kind: str, filename: str):
 
 # ------------------------------------------------------------ MoeGallery shim
 # The copied MoeGallery Vue frontend talks to Moe's own API. These routes
-# adapt our real logo data to the shapes it expects (see logosworld/moe.py).
+# adapt our real logo data to the shapes it expects (see logosworld/gallery_shim.py).
 
 @app.get("/api/images")
 def moe_images(page: int = 1, page_size: int = 48, sort: str = "latest",
                work_id: str | None = None, character_id: str | None = None,
                rating: str | None = None, orientation: str | None = None,
                q: str | None = None, random_seed: str | None = None):
-    return moe.list_images(catalog, page=page, page_size=page_size, sort=sort,
+    return gallery_shim.list_images(catalog, page=page, page_size=page_size, sort=sort,
                            work_id=work_id, character_id=character_id,
                            rating=rating, orientation=orientation, q=q,
                            random_seed=random_seed)
@@ -142,52 +156,52 @@ def moe_images(page: int = 1, page_size: int = 48, sort: str = "latest",
 
 @app.get("/api/images/{ident}")
 def moe_image(ident: str):
-    return moe.get_image(catalog, ident)
+    return gallery_shim.get_image(catalog, ident)
 
 
 @app.post("/api/images/{ident}/view")
 def moe_track_view(ident: str):
     # No server-side view tracking for logos; return the image unchanged.
-    return moe.get_image(catalog, ident)
+    return gallery_shim.get_image(catalog, ident)
 
 
 @app.post("/api/images/{ident}/favorite")
 def moe_favorite(ident: str):
     # Favourites live in the browser (localStorage); server returns the
     # image unchanged.
-    return moe.get_image(catalog, ident)
+    return gallery_shim.get_image(catalog, ident)
 
 
 @app.delete("/api/images/{ident}/favorite")
 def moe_unfavorite(ident: str):
-    return moe.get_image(catalog, ident)
+    return gallery_shim.get_image(catalog, ident)
 
 
 @app.get("/api/works")
 def moe_works(q: str = "", page: int = 1, page_size: int = 48):
-    return moe.list_works(catalog, q=q, page=page, page_size=page_size)
+    return gallery_shim.list_works(catalog, q=q, page=page, page_size=page_size)
 
 
 @app.get("/api/works/{slug}")
 def moe_work(slug: str):
-    return moe.get_work(catalog, slug)
+    return gallery_shim.get_work(catalog, slug)
 
 
 @app.get("/api/characters")
 def moe_characters(q: str = "", work_id: str | None = None,
                    page: int = 1, page_size: int = 48):
-    return moe.list_characters(catalog, q=q, work_id=work_id,
+    return gallery_shim.list_characters(catalog, q=q, work_id=work_id,
                                page=page, page_size=page_size)
 
 
 @app.get("/api/characters/{ident}")
 def moe_character(ident: str):
-    return moe.get_character(catalog, ident)
+    return gallery_shim.get_character(catalog, ident)
 
 
 @app.get("/api/settings/public")
 def moe_public_settings():
-    return moe.public_settings(catalog)
+    return gallery_shim.public_settings(catalog)
 
 
 @app.get("/api/install/status")
@@ -277,10 +291,10 @@ def moe_media(ident: str, variant: str, version: str):
     # components load thumbs through here, and a 307 to upstream fails in
     # sandboxed browsers whose egress proxy blocks the upstream host.
     try:
-        slug = moe.resolve_slug(catalog, ident)
+        slug = gallery_shim.resolve_slug(catalog, ident)
     except UpstreamNotFound:
         raise HTTPException(status_code=404, detail="media not found")
-    target = moe.media_target(catalog, ident, variant)
+    target = gallery_shim.media_target(catalog, ident, variant)
     if not target:
         raise HTTPException(status_code=404, detail="media not found")
     key = f"file:media:{slug}"
