@@ -381,7 +381,7 @@ def admin_password_change(request: Request, payload: dict):
 
 
 # ------------------------------------------------------------ frontend (Vue SPA)
-# Vue dist when built, otherwise the legacy vanilla UI as a fallback.
+# Vue dist when built, otherwise the local static/ fallback (not tracked).
 DIST_DIR = BASE_DIR / "frontend" / "dist"
 STATIC_DIR = BASE_DIR / "static"
 
