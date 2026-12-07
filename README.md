@@ -476,8 +476,10 @@ Contributions, bug reports, and technical suggestions are welcome.
 5. Submit a pull request with a clear description.
 
 ## License
+Copyright (C) 2026 Raihan A. (raihan-rifat07).
+Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See LICENSE for the full text.
 
-No project `LICENSE` file exists yet — do not claim MIT licensing for the whole repository unless one is added. The MoeGallery UI parts are MIT-licensed (see `MoeGallery-LICENSE`).
+The MoeGallery UI parts are MIT-licensed (see `MoeGallery-LICENSE`).
 
 ---
 
