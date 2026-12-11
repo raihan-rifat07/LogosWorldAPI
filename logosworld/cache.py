@@ -49,11 +49,14 @@ class Cache:
                 return None
             return json.loads(row[0])
 
-    def set(self, key: str, value, ttl: int) -> None:
+    def set(self, key: str, value, ttl: int | None) -> None:
+        # ttl=None means permanent (admin hash/secret/lists must not
+        # silently expire and revert to env/default state).
+        expires = time.time() + ttl if ttl is not None else float("inf")
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO kv VALUES (?,?,?)",
-                (key, json.dumps(value), time.time() + ttl))
+                (key, json.dumps(value), expires))
             self._db.commit()
 
     def update_json(self, key: str, default, fn, ttl: int):
@@ -68,9 +71,10 @@ class Cache:
             if current is None:
                 current = json.loads(json.dumps(default))
             new = fn(current)
+            expires = time.time() + ttl if ttl is not None else float("inf")
             self._db.execute(
                 "INSERT OR REPLACE INTO kv VALUES (?,?,?)",
-                (key, json.dumps(new), time.time() + ttl))
+                (key, json.dumps(new), expires))
             self._db.commit()
             return new
 

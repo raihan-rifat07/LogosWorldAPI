@@ -1,17 +1,14 @@
-"""Parser tests against saved upstream evidence HTML (fixtures only,
-no live network). Evidence: ~/workspace/.logosworld-rea/evidence/"""
-
-from pathlib import Path
+"""Parser tests against synthetic upstream-shaped HTML fixtures
+(tests/fixtures.py; no live network, runs on a fresh clone)."""
 
 import pytest
 
+from fixtures import FIXTURES
 from logosworld import scraper
-
-EVIDENCE = Path.home() / "workspace" / ".logosworld-rea" / "evidence"
 
 
 def read(name):
-    return (EVIDENCE / name).read_text(encoding="utf-8", errors="ignore")
+    return FIXTURES[name]()
 
 
 @pytest.fixture(scope="module")

@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import os
+import ssl
 import threading
 import time
+from urllib.parse import urlparse
 
 import httpx
 
@@ -59,9 +61,21 @@ class UpstreamClient:
         proxy = (os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
                  or os.environ.get("http_proxy") or os.environ.get("HTTP_PROXY")
                  or os.environ.get("all_proxy") or os.environ.get("ALL_PROXY"))
+        # trust_env=False also disables SSL_CERT_FILE handling, which broke
+        # every upstream call behind a TLS-intercepting egress proxy whose
+        # CA is in the system store / SSL_CERT_FILE (certifi doesn't have
+        # it). Verify against system store + certifi bundle combined, so
+        # both proxied and direct deployments keep working.
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
+            ctx.load_verify_locations(cafile=certifi.where())
+        except Exception:
+            pass
         self._client = httpx.Client(
             base_url=BASE, headers={"User-Agent": UA}, timeout=timeout,
-            follow_redirects=True, proxy=proxy or None, trust_env=False)
+            follow_redirects=True, proxy=proxy or None, trust_env=False,
+            verify=ctx)
 
     def _record_ok(self) -> None:
         self.last_ok_at = time.time()
@@ -74,102 +88,105 @@ class UpstreamClient:
     def _check_allowed(self, path: str) -> None:
         if path in DISALLOWED_EXACT or any(
                 path.startswith(p) for p in DISALLOWED_PREFIXES):
-            raise ValueError(f"refusing disallowed upstream path: {path}")
+            # Not a 500: user input can reach here via scraped media URLs.
+            self._record_err(f"refusing disallowed upstream path: {path}")
+            raise UpstreamNotFound(path)
 
     def _throttle(self) -> None:
-        # Sleep outside the lock so queued threads don't pile up on it;
-        # only the timestamp update is locked.
+        # Hold the lock while sleeping: computing the wait outside the
+        # lock let N queued threads all wake together and burst upstream.
         with self._lock:
             wait = self.min_interval - (time.monotonic() - self._last)
-        if wait > 0:
-            time.sleep(wait)
-        with self._lock:
+            if wait > 0:
+                time.sleep(wait)
             self._last = time.monotonic()
 
     def _throttle_file(self) -> None:
         with self._file_lock:
             wait = self.min_file_interval - (time.monotonic() - self._file_last)
-        if wait > 0:
-            time.sleep(wait)
-        with self._file_lock:
+            if wait > 0:
+                time.sleep(wait)
             self._file_last = time.monotonic()
+
+    # Response size caps: never buffer an unbounded upstream body into
+    # memory / the SQLite file cache.
+    MAX_HTML_BYTES = 5 * 1024 * 1024
+    MAX_FILE_BYTES = 25 * 1024 * 1024
+
+    def _request(self, method: str, path: str, data: dict | None,
+                 max_bytes: int, file_budget: bool) -> tuple[bytes, str]:
+        """One logical upstream request with retries. Returns (body, ctype).
+
+        404 -> UpstreamNotFound; 403/other 4xx/5xx/transport errors ->
+        UpstreamUnavailable with a generic client-facing message (the
+        detailed cause goes to last_error for the admin stats only, never
+        leaked to API clients)."""
+        last_exc: Exception | None = None
+        for _ in range(3):
+            if file_budget:
+                self._throttle_file()
+            else:
+                self._throttle()
+            try:
+                with self._client.stream(method, path, data=data) as r:
+                    if r.status_code == 404:
+                        raise UpstreamNotFound(path)
+                    if r.status_code == 403:
+                        self._record_err("upstream 403 (likely Cloudflare)")
+                        raise UpstreamUnavailable(
+                            "upstream blocked the request (403)")
+                    if r.status_code >= 500:
+                        last_exc = RuntimeError(f"upstream {r.status_code}")
+                        continue
+                    if r.status_code >= 400:
+                        self._record_err(f"upstream {r.status_code} for {path}")
+                        raise UpstreamUnavailable(
+                            f"upstream returned {r.status_code}")
+                    if urlparse(str(r.url)).hostname != "logos-world.net":
+                        self._record_err(f"upstream redirected off-host: {r.url}")
+                        raise UpstreamUnavailable(
+                            "upstream redirected off-host")
+                    body = bytearray()
+                    for chunk in r.iter_bytes():
+                        body += chunk
+                        if len(body) > max_bytes:
+                            self._record_err(
+                                f"upstream body over {max_bytes} bytes: {path}")
+                            raise UpstreamUnavailable(
+                                "upstream response too large")
+                    ctype = r.headers.get(
+                        "content-type", "application/octet-stream")
+                    self._record_ok()
+                    return bytes(body), ctype.split(";")[0].strip()
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                continue
+        self._record_err(f"upstream fetch failed: {last_exc}")
+        raise UpstreamUnavailable("upstream fetch failed")
 
     def get(self, path: str) -> str:
         self._check_allowed(path)
-        last_exc: Exception | None = None
-        for _ in range(3):
-            self._throttle()
-            try:
-                r = self._client.get(path)
-            except httpx.HTTPError as exc:
-                last_exc = exc
-                continue
-            if r.status_code == 404:
-                raise UpstreamNotFound(path)
-            if r.status_code == 403:
-                self._record_err("upstream 403 (likely Cloudflare)")
-                raise UpstreamUnavailable(
-                    "upstream blocked the request (403, likely Cloudflare)")
-            if r.status_code >= 500:
-                last_exc = RuntimeError(f"upstream {r.status_code}")
-                continue
-            r.raise_for_status()
-            self._record_ok()
-            return r.text
-        self._record_err(f"upstream fetch failed: {last_exc}")
-        raise UpstreamUnavailable(f"upstream fetch failed: {last_exc}")
+        body, _ = self._request("GET", path, None, self.MAX_HTML_BYTES,
+                                file_budget=False)
+        return body.decode("utf-8", errors="replace")
 
     def post_form(self, path: str, data: dict) -> str:
         self._check_allowed(path)
-        last_exc: Exception | None = None
-        for _ in range(3):
-            self._throttle()
-            try:
-                r = self._client.post(path, data=data)
-            except httpx.HTTPError as exc:
-                last_exc = exc
-                continue
-            if r.status_code == 404:
-                raise UpstreamNotFound(path)
-            if r.status_code == 403:
-                self._record_err("upstream 403 (likely Cloudflare)")
-                raise UpstreamUnavailable(
-                    "upstream blocked the request (403, likely Cloudflare)")
-            if r.status_code >= 500:
-                last_exc = RuntimeError(f"upstream {r.status_code}")
-                continue
-            r.raise_for_status()
-            self._record_ok()
-            return r.text
-        self._record_err(f"upstream POST failed: {last_exc}")
-        raise UpstreamUnavailable(f"upstream POST failed: {last_exc}")
+        body, _ = self._request("POST", path, data, self.MAX_HTML_BYTES,
+                                file_budget=False)
+        return body.decode("utf-8", errors="replace")
 
     def get_bytes(self, url: str) -> tuple[bytes, str]:
         """Direct file GET (absolute upstream URL). Static files use the
-        looser file budget (see __init__); same retries as HTML fetches."""
-        last_exc: Exception | None = None
-        for _ in range(3):
-            self._throttle_file()
-            try:
-                r = self._client.get(url)
-            except httpx.HTTPError as exc:
-                last_exc = exc
-                continue
-            if r.status_code == 404:
-                raise UpstreamNotFound(url)
-            if r.status_code == 403:
-                self._record_err("upstream 403 (likely Cloudflare)")
-                raise UpstreamUnavailable(
-                    "upstream blocked the request (403, likely Cloudflare)")
-            if r.status_code >= 500:
-                last_exc = RuntimeError(f"upstream {r.status_code}")
-                continue
-            r.raise_for_status()
-            ctype = r.headers.get("content-type", "application/octet-stream")
-            self._record_ok()
-            return r.content, ctype.split(";")[0].strip()
-        self._record_err(f"upstream file fetch failed: {last_exc}")
-        raise UpstreamUnavailable(f"upstream file fetch failed: {last_exc}")
+        looser file budget (see __init__); same retries as HTML fetches.
+        Only logos-world.net URLs are fetched — the URL comes from scraped
+        HTML, so anything else would be an SSRF vector."""
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname != "logos-world.net":
+            raise UpstreamNotFound(url)
+        self._check_allowed(parsed.path)
+        return self._request("GET", url, None, self.MAX_FILE_BYTES,
+                             file_budget=True)
 
     def close(self) -> None:
         self._client.close()

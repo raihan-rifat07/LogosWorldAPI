@@ -19,13 +19,13 @@ import os
 import secrets
 import time
 
-from .cache import DAY
-
 COOKIE_NAME = "lw_admin"
 SESSION_TTL = 12 * 3600
 LOGIN_LIMIT = 5  # login attempts per minute per IP
 ADMIN_USER = "admin"
-_HASH_TTL = 365 * DAY
+# Admin state is permanent: a 365-day TTL silently reverted a changed
+# password to the env password and dropped hidden/featured lists.
+_HASH_TTL = None
 
 
 class AdminDisabled(Exception):
@@ -149,6 +149,10 @@ _attempts: dict[str, list[float]] = {}
 
 def login_allowed(ip: str) -> bool:
     now = time.monotonic()
+    if len(_attempts) > 10_000:  # bound memory: drop expired IPs
+        for stale in [k for k, v in _attempts.items()
+                      if not v or now - v[-1] >= 60]:
+            del _attempts[stale]
     hits = [t for t in _attempts.get(ip, []) if now - t < 60]
     if len(hits) >= LOGIN_LIMIT:
         return False
@@ -198,8 +202,11 @@ def clear_cache(scope: str) -> dict:
     cleared: dict[str, int] = {}
     if scope in ("brands", "all"):
         n = 0
-        for prefix in ("brand:", "category:", "home", "index", "moe:"):
+        for prefix in ("brand:", "category:", "moe:"):
             n += cache.delete_prefix(prefix)
+        for key in ("home", "index"):  # exact keys, not prefixes
+            cache.delete(key)
+            n += 1
         cleared["brands"] = n
     if scope in ("files", "all"):
         cleared["files"] = cache.delete_prefix("file:")
@@ -224,7 +231,9 @@ def stats() -> dict:
             "error": getattr(upstream, "last_error", None),
             "error_at": _iso(getattr(upstream, "last_error_at", None))}
     # Dashboard reads `.at` (most recent upstream activity, either kind).
-    last["at"] = last["ok_at"] or last["error_at"]
+    stamps = [s for s in (getattr(upstream, "last_ok_at", None),
+                          getattr(upstream, "last_error_at", None)) if s]
+    last["at"] = _iso(max(stamps)) if stamps else None
     return {
         "cached_brands": counts["brands"],
         "indexed_brands": catalog.index_size(),

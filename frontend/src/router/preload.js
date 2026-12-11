@@ -12,16 +12,7 @@ export const loadLogin = () => import('../views/Login.vue')
 export const loadInstall = () => import('../views/Install.vue')
 export const loadDashboard = () => import('../views/admin/Dashboard.vue')
 export const loadImageManage = () => import('../views/admin/ImageManage.vue')
-export const loadImageUpload = () => import('../views/admin/ImageUpload.vue')
-export const loadShareManage = () => import('../views/admin/ShareManage.vue')
-export const loadMetadataImport = () => import('../views/admin/MetadataImport.vue')
-export const loadWorkManage = () => import('../views/admin/WorkManage.vue')
-export const loadCharacterManage = () => import('../views/admin/CharacterManage.vue')
 export const loadSettings = () => import('../views/admin/Settings.vue')
-export const loadAdminWorkDetail = () => import('../views/admin/AdminWorkDetail.vue')
-export const loadAdminCharacterDetail = () => import('../views/admin/AdminCharacterDetail.vue')
-export const loadApiDocs = () => import('../views/admin/ApiDocs.vue')
-export const loadUpdateCenter = () => import('../views/admin/UpdateCenter.vue')
 
 const routeLoaders = {
   gallery: loadGallery,
@@ -37,15 +28,6 @@ const routeLoaders = {
   install: loadInstall,
   'admin-dashboard': loadDashboard,
   'admin-images': loadImageManage,
-  'admin-image-upload': loadImageUpload,
-  'admin-shares': loadShareManage,
-  'admin-imports': loadMetadataImport,
-  'admin-works': loadWorkManage,
-  'admin-work-detail': loadAdminWorkDetail,
-  'admin-characters': loadCharacterManage,
-  'admin-character-detail': loadAdminCharacterDetail,
-  'admin-api-docs': loadApiDocs,
-  'admin-updates': loadUpdateCenter,
   'admin-settings': loadSettings
 }
 

@@ -55,6 +55,8 @@ def resolve_slug(catalog, ident) -> str:
     """Numeric id or slug string -> brand slug. Raises UpstreamNotFound."""
     text = str(ident).strip()
     if text.isdigit():
+        if len(text) > 18:
+            raise UpstreamNotFound(ident)
         wanted = int(text)
         mapping = catalog.cache.get(_IDMAP_KEY) or {}
         if str(wanted) in mapping:
@@ -254,7 +256,7 @@ def _category_all(catalog, slug: str, cap: int = 12) -> list[dict]:
 
 def _all_indexed(catalog, q: str = "") -> list[dict]:
     """All indexed brands (warming the index from home lists if cold)."""
-    res = catalog.search(q, per_page=1000)
+    catalog.search(q, per_page=1)  # warm-up only; list read below
     idx = catalog.cache.get("index") or {}
     # search() returns paginated results; for the full list read the index.
     items = list(idx.values())
@@ -323,12 +325,14 @@ def get_image(catalog, ident) -> dict:
 
 
 def list_works(catalog, q: str = "", page: int = 1, page_size: int = 48) -> dict:
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
     cats = [c for c in catalog.categories() if c.get("slug")]
     if q:
         q = q.strip().lower()
         cats = [c for c in cats if q in c["name"].lower()]
     total = len(cats)
-    start = (max(1, page) - 1) * page_size
+    start = (page - 1) * page_size
     return {"items": [work_from_category(catalog, c)
                       for c in cats[start:start + page_size]],
             "total": total}
@@ -349,17 +353,19 @@ def get_work(catalog, slug: str) -> dict:
 
 def list_characters(catalog, q: str = "", work_id: str | None = None,
                     page: int = 1, page_size: int = 48) -> dict:
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
     if work_id:
         brands = _category_all(catalog, str(work_id))
         total = len(brands)
-        start = (max(1, page) - 1) * page_size
+        start = (page - 1) * page_size
         brands = brands[start:start + page_size]
         items = [character_from_index(catalog, b) for b in brands]
         return {"items": items, "total": total}
     entries = _all_indexed(catalog, q or "")
     entries.sort(key=lambda b: b["name"].lower())
     total = len(entries)
-    start = (max(1, page) - 1) * page_size
+    start = (page - 1) * page_size
     entries = entries[start:start + page_size]
     return {"items": [character_from_index(catalog, b) for b in entries],
             "total": total}
@@ -412,6 +418,7 @@ def media_target(catalog, ident, variant: str) -> str | None:
     # the brand call indexes it, so the next request is cheap.
     try:
         brand = catalog.brand(slug)
-    except Exception:
+    except UpstreamNotFound:
         return None
+    # UpstreamUnavailable propagates as 502 instead of a misleading 404.
     return brand.get("emblem") or None

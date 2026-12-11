@@ -76,11 +76,15 @@ def parse_home_lists(html_text: str) -> dict:
     out: dict = {"top": [], "new": [], "categories": []}
     for key, card_class in (("top", "lw-top-logo-card"),
                             ("new", "lw-new-logo-card")):
+        # Segment matchers must not cross </article>: the optional meta
+        # group otherwise stretches into a later card and swallows every
+        # card in between (top list collapsed to 1 when cards had no meta).
+        seg = r'(?:(?!</article>).)*?'
         cards = re.findall(
             r'<article class="' + card_class + r'">\s*<a href="([^"]+)"[^>]*>'
-            r'.*?<img[^>]*src="([^"]+)"[^>]*alt="([^"]*)"[^>]*>'
-            r'.*?<div class="lw-(?:top|new)-logo-title">([^<]+)</div>'
-            r'(?:.*?<div class="lw-new-logo-meta">([^<]*)</div>)?',
+            + seg + r'<img[^>]*src="([^"]+)"[^>]*alt="([^"]*)"[^>]*>'
+            + seg + r'<div class="lw-(?:top|new)-logo-title">([^<]+)</div>'
+            r'(?:' + seg + r'<div class="lw-new-logo-meta">([^<]*)</div>)?',
             html_text, re.S,
         )
         seen = set()

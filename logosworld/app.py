@@ -51,11 +51,23 @@ _RATE: dict[str, list[float]] = {}
 RATE_LIMIT = 60  # requests per minute per IP on /api/*
 
 
+MAX_BODY_BYTES = 64 * 1024  # admin/login JSON payloads are tiny
+
+
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
     if request.url.path.startswith("/api/"):
+        # Reject oversize bodies before Starlette buffers/parses them.
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
+            return JSONResponse({"detail": "payload_too_large"},
+                                status_code=413)
         ip = request.client.host if request.client else "unknown"
         now = time.monotonic()
+        if len(_RATE) > 10_000:  # bound memory: drop expired IPs
+            for stale in [k for k, v in _RATE.items()
+                          if not v or now - v[-1] >= 60]:
+                del _RATE[stale]
         hits = [t for t in _RATE.get(ip, []) if now - t < 60]
         if len(hits) >= RATE_LIMIT:
             return JSONResponse(
@@ -109,14 +121,18 @@ def new():
 
 @app.get("/api/category/{slug}")
 def category(slug: str, page: int = 1, letter: str | None = None):
-    return catalog.category(slug, page=page, letter=letter)
+    if letter is not None and letter != "" and not (
+            len(letter) == 1 and letter.isalpha()):
+        raise HTTPException(status_code=400,
+                            detail="letter must be a single letter")
+    return catalog.category(slug, page=page, letter=letter or None)
 
 
 @app.get("/api/search")
 def search(q: str = "", category: str | None = None, page: int = 1,
            per_page: int = 24):
-    if per_page > 100:
-        per_page = 100
+    page = max(1, page)
+    per_page = min(max(1, per_page), 100)
     base = catalog.search(q, category=category, page=page, per_page=per_page)
     # MoeGallery Search view shape (images/works/characters/tags) alongside
     # the original keys, so old clients keep working.
@@ -131,8 +147,11 @@ def brand(slug: str):
 @app.get("/api/download/{slug}/{kind}/{filename}")
 def download(slug: str, kind: str, filename: str):
     content, ctype = catalog.download(slug, kind, filename)
+    # Filename comes from the upstream listing; never let it break out of
+    # the quoted header value.
+    safe_name = filename.replace('"', "").replace("\r", "").replace("\n", "")
     headers = {
-        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Disposition": f'attachment; filename="{safe_name}"',
         "X-Trademark-Notice": TRADEMARK_NOTE,
         "Cache-Control": "public, max-age=604800",
     }
@@ -237,10 +256,10 @@ def _do_login(request: Request, payload: dict):
     return None
 
 
-def _login_response():
-    resp = JSONResponse({"username": "admin"})
+def _set_session_cookie(resp, request: Request):
     resp.set_cookie(admin_mod.COOKIE_NAME, admin_mod.make_token(),
                     httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https",
                     max_age=admin_mod.SESSION_TTL, path="/")
     return resp
 
@@ -250,7 +269,7 @@ def admin_login(request: Request, payload: dict):
     failed = _do_login(request, payload)
     if failed is not None:
         return failed
-    return _login_response()
+    return _set_session_cookie(JSONResponse({"username": "admin"}), request)
 
 
 @app.post("/api/auth/login")
@@ -262,10 +281,7 @@ def moe_auth_login(request: Request, payload: dict):
         "access_token": "", "username": "admin", "nickname": "Admin",
         "expires_in": admin_mod.SESSION_TTL, "avatar_image": None,
         "password_change_required": False})
-    resp.set_cookie(admin_mod.COOKIE_NAME, admin_mod.make_token(),
-                    httponly=True, samesite="lax",
-                    max_age=admin_mod.SESSION_TTL, path="/")
-    return resp
+    return _set_session_cookie(resp, request)
 
 
 @app.post("/api/admin/logout")
@@ -287,6 +303,9 @@ def moe_share(token: str):
 
 @app.get("/media/{ident}/{variant}/{version}")
 def moe_media(ident: str, variant: str, version: str):
+    if variant not in ("preview", "thumbnail", "original") \
+            or not version.isdigit():
+        raise HTTPException(status_code=404, detail="media not found")
     # Proxy the bytes (cached 7 d) instead of redirecting: the Vue image
     # components load thumbs through here, and a 307 to upstream fails in
     # sandboxed browsers whose egress proxy blocks the upstream host.
@@ -358,8 +377,12 @@ def admin_hidden_list(request: Request):
 @app.post("/api/admin/hidden")
 def admin_hidden_set(request: Request, payload: dict):
     _require_admin(request)
-    return {"hidden": admin_mod.set_hidden(payload.get("slug", ""),
-                                           bool(payload.get("hidden")))}
+    slug = payload.get("slug")
+    if not isinstance(slug, str) or not catalog.valid_slug(slug):
+        raise HTTPException(status_code=400, detail="invalid slug")
+    if not isinstance(payload.get("hidden"), bool):
+        raise HTTPException(status_code=400, detail="hidden must be a boolean")
+    return {"hidden": admin_mod.set_hidden(slug, payload["hidden"])}
 
 
 @app.get("/api/admin/featured")
@@ -371,7 +394,13 @@ def admin_featured_list(request: Request):
 @app.post("/api/admin/featured")
 def admin_featured_set(request: Request, payload: dict):
     _require_admin(request)
-    return {"featured": admin_mod.set_featured(payload.get("featured"))}
+    featured = payload.get("featured")
+    if not isinstance(featured, list) or len(featured) > 50 or not all(
+            isinstance(s, str) and catalog.valid_slug(s) for s in featured):
+        raise HTTPException(
+            status_code=400,
+            detail="featured must be a list of at most 50 valid slugs")
+    return {"featured": admin_mod.set_featured(featured)}
 
 
 @app.post("/api/admin/brand/{slug}/refresh")
@@ -384,9 +413,12 @@ def admin_brand_refresh(request: Request, slug: str):
 @app.post("/api/admin/password/change")
 def admin_password_change(request: Request, payload: dict):
     _require_admin(request)
+    if not isinstance(payload.get("current"), str) \
+            or not isinstance(payload.get("new"), str):
+        raise HTTPException(status_code=400,
+                            detail="current and new must be strings")
     try:
-        admin_mod.change_password(payload.get("current", ""),
-                                  payload.get("new", ""))
+        admin_mod.change_password(payload["current"], payload["new"])
     except admin_mod.AdminAuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
     except ValueError as exc:
@@ -406,8 +438,10 @@ def spa(full_path: str):
         return JSONResponse({"detail": "not found"}, status_code=404)
     root = DIST_DIR if DIST_DIR.exists() else STATIC_DIR
     if full_path:
-        candidate = root / full_path
-        if candidate.is_file():
+        # Containment check: encoded ../ segments must never escape the
+        # static root (that served source files and data/cache.sqlite3).
+        candidate = (root / full_path).resolve()
+        if candidate.is_relative_to(root.resolve()) and candidate.is_file():
             return FileResponse(candidate)
     index = root / "index.html"
     if index.exists():

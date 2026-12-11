@@ -126,7 +126,8 @@ const router = createRouter({
         { path: 'images', name: 'admin-images', component: loadImageManage, meta: { title: 'Brands' } },
         { path: 'settings', name: 'admin-settings', component: loadSettings, meta: { title: 'Settings' } },
       ]
-    }
+    },
+    { path: '/:pathMatch(.*)*', redirect: '/' }
   ],
   scrollBehavior() {
     return { top: 0 }

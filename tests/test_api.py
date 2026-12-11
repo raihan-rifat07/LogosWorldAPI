@@ -40,7 +40,7 @@ def test_rate_limit_headers():
 
 
 class StubUpstream:
-    """Returns evidence HTML for the exact calls Catalog.brand makes."""
+    """Returns fixture HTML for the exact calls Catalog.brand makes."""
 
     def __init__(self, files):
         self.files = files
@@ -67,12 +67,11 @@ class StubUpstream:
 
 @pytest.fixture()
 def catalog_with_stub(tmp_path):
-    from pathlib import Path
-    ev = Path.home() / "workspace" / ".logosworld-rea" / "evidence"
+    from fixtures import apple_html, png_list_html, svg_list_html
     files = {
-        "brand": (ev / "apple_logo.html").read_text(errors="ignore"),
-        "png": (ev / "apple_png_resp.bin").read_text(errors="ignore"),
-        "svg": (ev / "apple_svg_resp.bin").read_text(errors="ignore"),
+        "brand": apple_html(),
+        "png": png_list_html(),
+        "svg": svg_list_html(),
     }
     cache = Cache(tmp_path / "c.sqlite3")
     return Catalog(cache, StubUpstream(files))

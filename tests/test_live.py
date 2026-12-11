@@ -6,7 +6,7 @@ skipped by default so unit runs never depend on upstream.
 import os
 
 import pytest
-import requests
+import httpx  # already a runtime dependency; requests is not
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("LOGOSWORLD_LIVE") != "1",
@@ -18,7 +18,7 @@ BASE = "http://127.0.0.1:8471"
 @pytest.fixture(scope="module")
 def live_server():
     import subprocess, sys, time
-    from tests.conftest import SAVED_PROXY_ENV
+    from conftest import SAVED_PROXY_ENV
     env = dict(os.environ)
     env.update(SAVED_PROXY_ENV)  # server needs the VM egress proxy
     proc = subprocess.Popen(
@@ -29,9 +29,9 @@ def live_server():
     try:
         for _ in range(30):
             try:
-                if requests.get(BASE + "/api/health", timeout=2).ok:
+                if httpx.get(BASE + "/api/health", timeout=2).ok:
                     break
-            except requests.RequestException:
+            except httpx.HTTPError:
                 time.sleep(1)
         yield BASE
     finally:
@@ -39,7 +39,7 @@ def live_server():
 
 
 def test_live_brand_apple(live_server):
-    r = requests.get(live_server + "/api/brand/apple", timeout=90)
+    r = httpx.get(live_server + "/api/brand/apple", timeout=90)
     assert r.status_code == 200, r.text[:300]
     b = r.json()
     assert b["name"] == "Apple"
@@ -48,7 +48,7 @@ def test_live_brand_apple(live_server):
 
 
 def test_live_download_png_magic_bytes(live_server):
-    r = requests.get(
+    r = httpx.get(
         live_server + "/api/download/apple/png/Apple-Logo-PNG1.png",
         timeout=90)
     assert r.status_code == 200
@@ -58,7 +58,7 @@ def test_live_download_png_magic_bytes(live_server):
 
 
 def test_live_search_finds_apple(live_server):
-    r = requests.get(live_server + "/api/search",
+    r = httpx.get(live_server + "/api/search",
                       params={"q": "apple"}, timeout=90)
     assert r.status_code == 200
     assert any(x["slug"] == "apple" for x in r.json()["results"])

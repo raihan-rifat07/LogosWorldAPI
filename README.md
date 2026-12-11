@@ -174,7 +174,7 @@ Errors: upstream 404 → our 404; upstream 403/timeout/5xx → 502
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/images`, `/api/images/{id}`, `/api/works`, `/api/works/{id}`, `/api/characters`, `/api/characters/{id}` | MoeGallery-compatible shim (see `logosworld/moe.py`). Works = categories, Characters = brands, Images = brands as image-like objects. `GET /api/search` also returns `images`/`works`/`characters`/`tags` for the Search view |
+| `GET` | `/api/images`, `/api/images/{id}`, `/api/works`, `/api/works/{id}`, `/api/characters`, `/api/characters/{id}` | MoeGallery-compatible shim (see `logosworld/gallery_shim.py`). Works = categories, Characters = brands, Images = brands as image-like objects. `GET /api/search` also returns `images`/`works`/`characters`/`tags` for the Search view |
 | `GET` | `/media/{id}/{variant}/{version}` | Caching proxy for the brand's upstream emblem/preview image (used by the Vue image components) |
 | `GET` | `/api/settings/public`, `/api/install/status`, `/api/auth/*` | MoeGallery-compat: public settings (hero slideshow = TOP LOGOS), install always `installed: true`, auth is the admin session below |
 
@@ -209,8 +209,9 @@ Passwords are never logged.
   `.svg` at the same path.
 - Search: upstream native search is dead (`/?s=` → 404 page); site search is
   Google Custom Search. Our search indexes brands we have fetched.
-- Full findings: `~/workspace/.logosworld-rea/` (`REAPACK.md`, `API-SPEC.md`,
-  `UI-SPEC.md`).
+- Findings were verified live against upstream pages (see
+  "Verification status" below); parser fixtures in `tests/fixtures.py`
+  mirror the upstream markup shapes.
 
 ## Technology Stack
 
@@ -255,7 +256,7 @@ cd frontend && npm ci && npm run build && cd ..
 ### 4. Start the Server
 
 ```bash
-ADMIN_PASSWORD='a-strong-password' .venv/bin/uvicorn logosworld.app:app --host 127.0.0.1 --port 8000
+ADMIN_PASSWORD=<set-a-strong-password> .venv/bin/uvicorn logosworld.app:app --host 127.0.0.1 --port 8000
 # open http://127.0.0.1:8000  — /api/health should return healthy
 # (without the frontend build, the local static/ fallback is served if present)
 ```
@@ -282,7 +283,7 @@ LogosWorldAPI/
 │   ├── scraper.py    # Upstream HTML scraping (polite, cached)
 │   ├── upstream.py   # Upstream HTTP client
 │   ├── cache.py      # SQLite cache
-│   ├── moe.py        # MoeGallery-compatible API shim
+│   ├── gallery_shim.py  # MoeGallery-compatible API shim
 │   └── admin.py      # Admin auth + admin endpoints
 │
 ├── frontend/         # Vue 3.5 + Vite + Element Plus UI (source)
@@ -391,6 +392,7 @@ Checked 2026-12-05: `https://logosworldapi.onrender.com` returns 404
 ## Testing
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests/ -q --ignore=tests/test_live.py
 # live smoke (needs network): LOGOSWORLD_LIVE=1 .venv/bin/python -m pytest tests/test_live.py -q
 ```

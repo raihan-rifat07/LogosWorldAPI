@@ -9,7 +9,6 @@ server subprocess they spawn.
 
 import os
 
-from pathlib import Path
 
 _PROXY_VARS = (
     "http_proxy", "https_proxy", "all_proxy", "no_proxy",
@@ -22,17 +21,17 @@ for _var in _PROXY_VARS:
 
 
 class StubUpstream:
-    """Returns evidence HTML for the exact calls Catalog makes (no network)."""
-
-    EV = Path.home() / "workspace" / ".logosworld-rea" / "evidence"
+    """Returns fixture HTML for the exact calls Catalog makes (no network)."""
 
     def __init__(self):
+        from fixtures import apple_html, home_html, png_list_html
+        from fixtures import svg_list_html, tech_html
         self.files = {
-            "brand": (self.EV / "apple_logo.html").read_text(errors="ignore"),
-            "png": (self.EV / "apple_png_resp.bin").read_text(errors="ignore"),
-            "svg": (self.EV / "apple_svg_resp.bin").read_text(errors="ignore"),
-            "home": (self.EV / "home.html").read_text(errors="ignore"),
-            "tech": (self.EV / "tech.html").read_text(errors="ignore"),
+            "brand": apple_html(),
+            "png": png_list_html(),
+            "svg": svg_list_html(),
+            "home": home_html(),
+            "tech": tech_html(),
         }
 
     def get(self, path):

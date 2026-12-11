@@ -41,7 +41,21 @@ FALLBACK_CATEGORY_NAMES = [
 ]
 
 
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._~-]*$")
+
+
+def valid_slug(slug) -> bool:
+    """Brand/category slugs are single upstream path segments. Anything
+    with slashes, query markers or dot-segments is not a slug — rejecting
+    it here keeps user input out of upstream URLs (robots-disallowed
+    ?az= injection, /wp-admin/ traversal, cache-key poisoning)."""
+    return isinstance(slug, str) and len(slug) <= 100 \
+        and ".." not in slug and bool(_SLUG_RE.match(slug.strip().lower()))
+
+
 class Catalog:
+    valid_slug = staticmethod(valid_slug)
+
     def __init__(self, cache: Cache, upstream: UpstreamClient):
         self.cache = cache
         self.upstream = upstream
@@ -89,7 +103,7 @@ class Catalog:
         featured = self.featured_slugs()
         if featured:
             out = []
-            for slug in featured:
+            for slug in featured[:50]:
                 try:
                     brand = self.brand(slug)
                 except (UpstreamUnavailable, UpstreamNotFound):
@@ -105,6 +119,8 @@ class Catalog:
 
     # ------------------------------------------------------------ brand
     def brand(self, slug: str) -> dict:
+        if not valid_slug(slug):
+            raise UpstreamNotFound(slug)
         slug = slug.strip().lower()
         key = f"brand:{slug}"
         cached = self.cache.get(key)
@@ -149,9 +165,11 @@ class Catalog:
 
     # ------------------------------------------------------------ category
     def category(self, slug: str, page: int = 1, letter: str | None = None,
-                 per_page: int = 48) -> dict:
+                 per_page: int = 100) -> dict:
+        if not valid_slug(slug):
+            raise UpstreamNotFound(slug)
         slug = slug.strip().lower()
-        page = max(1, page)
+        page = min(max(1, page), 1000)
         cache_key = f"category:{slug}:page:{page}"
         data = self.cache.get(cache_key)
         if data is None:
@@ -170,10 +188,11 @@ class Catalog:
                 brands = [b for b in brands
                           if b["name"].lower().startswith(letter)]
         total = len(brands)
-        start = (page - 1) * per_page if letter is None else 0
+        # `brands` is already exactly one upstream page (~60 entries);
+        # slicing it by (page-1)*per_page dropped most of every page > 1.
         # letter filter applies across the fetched page only (upstream ?az=
         # is robots-disallowed, so we never fetch it); be honest about that.
-        page_brands = brands[start:start + per_page] if letter is None else brands
+        page_brands = brands[:per_page]
         return {
             "category": slug,
             "page": page,
@@ -210,6 +229,8 @@ class Catalog:
         lists (and the requested category page 1) when cold — at most
         ``warm_fetches`` upstream calls per search."""
         q = (q or "").strip().lower()
+        page = max(1, page)
+        per_page = min(max(1, per_page), 1000)
         fetches = 0
         idx = self.cache.get("index") or {}
         if not idx and fetches < warm_fetches:
@@ -229,13 +250,11 @@ class Catalog:
             except (UpstreamUnavailable, UpstreamNotFound):
                 pass
         results = [b for b in idx.values()
-                   if (not q or q in b["name"].lower())
-                   and (not category or True)]
+                   if not q or q in b["name"].lower()]
         results = self._visible(results)
         if category:
-            # keep only brands whose cached category matches — index entries
-            # from category pages carry no category; filter by fetching the
-            # category list when the query is category-scoped and small.
+            # keep only brands in the category — index entries carry no
+            # category, so intersect with the (cached) category page 1.
             try:
                 cat = self.category(category, page=1)
                 allowed = {b["slug"] for b in cat["brands"]}
@@ -244,7 +263,7 @@ class Catalog:
                 results = []
         results.sort(key=lambda b: b["name"].lower())
         total = len(results)
-        start = (max(1, page) - 1) * per_page
+        start = (page - 1) * per_page
         return {
             "q": q or None,
             "category": category,
